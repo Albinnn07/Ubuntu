@@ -10,18 +10,17 @@ jobs:
   upload-image:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Download Ubuntu 22.04 ARM64 cloud image
         run: |
           curl -fL "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img" -o jammy-server-cloudimg-arm64.img
           ls -lh jammy-server-cloudimg-arm64.img
 
-      - name: Upload to GitHub Release (tag: ubuntu)
-        uses: softprops/action-gh-release@v2
+      - name: Upload to GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ubuntu
-          files: jammy-server-cloudimg-arm64.img
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view ubuntu --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload ubuntu jammy-server-cloudimg-arm64.img --repo "${{ github.repository }}" --clobber
+          else
+            gh release create ubuntu jammy-server-cloudimg-arm64.img --repo "${{ github.repository }}" --title "Ubuntu ARM64" --notes "ARM64 cloud image"
+          fi
