@@ -11,7 +11,7 @@ RELEASE_BASE="https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu"
 IMG_URL="$RELEASE_BASE/jammy-server-cloudimg-arm64.img"
 IMG_PATH="$HOME_DIR/jammy-server-cloudimg-arm64.img"
 
-mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/rootfs" "$HOME_DIR/cloud-init"
+mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/rootfs" "$HOME_DIR/cloud-init" "$HOME_DIR/vms"
 cd "$ROOT_DIR"
 
 if [ ! -s "$IMG_PATH" ]; then
@@ -50,7 +50,7 @@ ALIAS_CMD="alias root='export LC_ALL=C LANG=C; PROOT_TMP_DIR=\"\$HOME\" $PROOT_B
 sed -i '/^alias root=/d' "$HOME_DIR/.bashrc"
 echo "$ALIAS_CMD" >> "$HOME_DIR/.bashrc"
 
-cat << 'EOF' > "$HOME_DIR/vps.sh"
+cat << 'VPS_SCRIPT_EOF' > "$HOME_DIR/vps.sh"
 #!/bin/bash
 set -e
 export LC_ALL=C LANG=C
@@ -65,21 +65,20 @@ IMG_URL="https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu/jammy-serv
 
 mkdir -p "$HOME_DIR/cloud-init" "$HOME_DIR/vms"
 
-# ഡിഫോൾട്ട് മൂല്യങ്ങൾ
-VPS_NAME="my-vps"
-VM_HOSTNAME="ubuntu-vps"
-VM_USER="ubuntu"
-VM_PASS="ubuntu123"
-VM_RAM="1024"
-VM_CPU="2"
-VM_DISK="10G"
+VPS_NAME="CloudGen"
+VM_HOSTNAME="CloudGen"
+VM_USER="root"
+VM_PASS="root"
+VM_RAM="15000"
+VM_CPU="10"
+VM_DISK="150G"
 
 if [ -f "$CFG_FILE" ]; then
     source "$CFG_FILE"
 fi
 
 save_config() {
-    cat << CONF > "$CFG_FILE"
+    cat << CONF_EOF > "$CFG_FILE"
 VPS_NAME="$VPS_NAME"
 VM_HOSTNAME="$VM_HOSTNAME"
 VM_USER="$VM_USER"
@@ -87,7 +86,7 @@ VM_PASS="$VM_PASS"
 VM_RAM="$VM_RAM"
 VM_CPU="$VM_CPU"
 VM_DISK="$VM_DISK"
-CONF
+CONF_EOF
 }
 
 configure_menu() {
@@ -111,9 +110,9 @@ configure_menu() {
             2) read -rp "Enter Hostname [$VM_HOSTNAME]: " v; [ -n "$v" ] && VM_HOSTNAME="$v" ;;
             3) read -rp "Enter Username [$VM_USER]: " v; [ -n "$v" ] && VM_USER="$v" ;;
             4) read -rp "Enter Password [$VM_PASS]: " v; [ -n "$v" ] && VM_PASS="$v" ;;
-            5) read -rp "Enter RAM in MB (e.g. 1024, 2048) [$VM_RAM]: " v; [ -n "$v" ] && VM_RAM="$v" ;;
-            6) read -rp "Enter CPU Cores (e.g. 1, 2, 4) [$VM_CPU]: " v; [ -n "$v" ] && VM_CPU="$v" ;;
-            7) read -rp "Enter Disk Size (e.g. 10G, 20G) [$VM_DISK]: " v; [ -n "$v" ] && VM_DISK="$v" ;;
+            5) read -rp "Enter RAM in MB (e.g. 1024, 15000) [$VM_RAM]: " v; [ -n "$v" ] && VM_RAM="${v%M}" ;;
+            6) read -rp "Enter CPU Cores (e.g. 2, 10) [$VM_CPU]: " v; [ -n "$v" ] && VM_CPU="$v" ;;
+            7) read -rp "Enter Disk Size (e.g. 10G, 150G) [$VM_DISK]: " v; [ -n "$v" ] && VM_DISK="$v" ;;
             8) save_config; break ;;
             9) exit 0 ;;
             *) echo "Invalid option." ;;
@@ -121,7 +120,6 @@ configure_menu() {
     done
 }
 
-# ആദ്യം കോൺഫിഗറേഷൻ മെനു തുറക്കുന്നു
 configure_menu
 
 if [ ! -s "$BASE_IMG" ]; then
@@ -157,13 +155,12 @@ if [ ! -f "$VM_DISK_FILE" ]; then
     fi
 fi
 
-# Cloud-Init metadata & userdata (Username, Password, Hostname)
-cat << EOF > "$META_DATA"
+cat << META_EOF > "$META_DATA"
 instance-id: ${VPS_NAME}-$(date +%s)
 local-hostname: ${VM_HOSTNAME}
-EOF
+META_EOF
 
-cat << EOF > "$USER_DATA"
+cat << USER_EOF > "$USER_DATA"
 #cloud-config
 hostname: ${VM_HOSTNAME}
 fqdn: ${VM_HOSTNAME}.local
@@ -187,7 +184,7 @@ chpasswd:
 runcmd:
   - sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
   - systemctl restart ssh || service ssh restart || true
-EOF
+USER_EOF
 
 rm -f "$SEED_ISO"
 if command -v cloud-localds >/dev/null 2>&1; then
@@ -206,7 +203,6 @@ fi
 DRIVE_ARGS="-drive file=$VM_DISK_FILE,if=virtio,format=qcow2,cache=unsafe"
 [ -f "$SEED_ISO" ] && DRIVE_ARGS="$DRIVE_ARGS -drive file=$SEED_ISO,if=virtio,format=raw,readonly=on"
 
-# ഓട്ടോ-ബൂട്ട് / റീബൂട്ട് ലൂപ്പ് (VM reboot ചെയ്താൽ വീണ്ടും ബൂട്ട് ചെയ്ത് ലോഗിൻ സ്ക്രീനിലേക്ക് വരും)
 while true; do
     echo "========================================================"
     echo "Booting VPS: $VPS_NAME ($VM_HOSTNAME)"
@@ -233,9 +229,9 @@ while true; do
     echo "VM exited/rebooted (code $RC). Rebooting into login prompt in 2 seconds... (Ctrl+C to stop)"
     sleep 2
 done
-EOF
-chmod +x "$HOME_DIR/vps.sh"
+VPS_SCRIPT_EOF
 
+chmod +x "$HOME_DIR/vps.sh"
 echo "--------------------------------------------------------"
 echo "Setup completed! Run: source ~/.bashrc && root && bash \$HOME/vps.sh"
 echo "--------------------------------------------------------"
