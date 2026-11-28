@@ -1,0 +1,27 @@
+name: Upload Ubuntu 22.04 ARM64 Cloud Image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  upload-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Ubuntu 22.04 ARM64 cloud image
+        run: |
+          curl -fL "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img" -o jammy-server-cloudimg-arm64.img
+          ls -lh jammy-server-cloudimg-arm64.img
+
+      - name: Upload to GitHub Release (tag: ubuntu)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ubuntu
+          files: jammy-server-cloudimg-arm64.img
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
