@@ -20,8 +20,8 @@ jobs:
 
       - name: Upload to GitHub Release (tag: ubuntu)
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ubuntu
           files: jammy-server-cloudimg-arm64.img
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
