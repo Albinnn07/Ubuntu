@@ -3,49 +3,54 @@ set -e
 
 echo "Starting deployment of PRoot Ubuntu and VM setup..."
 
-# 1. ഹോം ഡയറക്ടറിയിലേക്ക് മാറുന്നു
-cd ~
+HOME_DIR="$HOME"
+ROOT_DIR="$HOME_DIR/ubuntu-root"
+PROOT_BIN="$ROOT_DIR/usr/local/bin/proot"
 
-# 2. PRoot എൻവയോൺമെന്റ് ഡൗൺലോഡ് ചെയ്ത് സെറ്റ് ചെയ്യുന്നു
-mkdir -p ~/ubuntu-root
-cd ~/ubuntu-root
+mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/rootfs"
 
-if [ ! -f "proot-aarch64" ]; then
+# 1. PRoot aarch64 സജ്ജമാക്കുന്നു (/tmp/proot-arm64 ഉണ്ടെങ്കിൽ അത് ഉപയോഗിക്കും; ഇല്ലെങ്കിൽ ഡൗൺലോഡ് ചെയ്യും)
+if [ -f "/tmp/proot-arm64" ]; then
+    cp -f "/tmp/proot-arm64" "$ROOT_DIR/proot-aarch64"
+elif [ ! -f "$ROOT_DIR/proot-aarch64" ]; then
     echo "Downloading PRoot aarch64..."
-    curl -L https://raw.githubusercontent.com/dxdiag32/proot-static/main/proot-aarch64 -o proot-aarch64
-    chmod +x proot-aarch64
+    curl -fL "https://github.com/proot-me/proot/releases/download/v5.4.0/proot-v5.4.0-aarch64-static" -o "$ROOT_DIR/proot-aarch64" || \
+    curl -fL "https://github.com/termux/proot-bin/raw/master/proot-aarch64" -o "$ROOT_DIR/proot-aarch64"
 fi
 
-# 3. ARM64 Ubuntu RootFS ഡൗൺലോഡ് ചെയ്ത് എക്സ്ട്രാക്റ്റ് ചെയ്യുന്നു
-if [ ! -f "rootfs.tar.gz" ]; then
+chmod +x "$ROOT_DIR/proot-aarch64"
+cp -f "$ROOT_DIR/proot-aarch64" "$PROOT_BIN"
+chmod +x "$PROOT_BIN"
+
+# 2. Ubuntu ARM64 RootFS എക്സ്ട്രാക്റ്റ് ചെയ്യുന്നു (/tmp/ubuntu-rootfs-aarch64.tar.gz ഉണ്ടെങ്കിൽ അത് ഉപയോഗിക്കും)
+if [ -f "/tmp/ubuntu-rootfs-aarch64.tar.gz" ]; then
+    echo "Extracting local /tmp/ubuntu-rootfs-aarch64.tar.gz..."
+    tar -xzf "/tmp/ubuntu-rootfs-aarch64.tar.gz" -C "$ROOT_DIR/rootfs"
+elif [ ! -x "$ROOT_DIR/rootfs/bin/bash" ]; then
     echo "Downloading Ubuntu ARM64 RootFS..."
-    curl -L "https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu/ubuntu-base-22.04.5-base-arm64.tar.gz" -o rootfs.tar.gz
-    mkdir -p rootfs
-    tar -xzf rootfs.tar.gz -C rootfs
-    echo "nameserver 8.8.8.8" > rootfs/etc/resolv.conf
+    curl -fL "https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu/ubuntu-base-22.04.5-base-arm64.tar.gz" -o "$ROOT_DIR/rootfs.tar.gz"
+    tar -xzf "$ROOT_DIR/rootfs.tar.gz" -C "$ROOT_DIR/rootfs"
 fi
 
-# 4. Alias സെറ്റ് ചെയ്യുന്നു (റൂട്ടിലേക്ക് എളുപ്പത്തിൽ കയറാൻ)
-echo "Setting up root alias in ~/.bashrc..."
-ALIAS_CMD="alias root='PROOT_TMP_DIR=\"\$HOME\" /home/jupytervps/ubuntu-root/usr/local/bin/proot -0 -r /home/jupytervps/ubuntu-root -b /dev -b /proc -b /sys -w /root /bin/bash --login'"
-if ! grep -q "alias root=" ~/.bashrc; then
-    echo "$ALIAS_CMD" >> ~/.bashrc
-fi
+mkdir -p "$ROOT_DIR/rootfs/etc"
+echo "nameserver 8.8.8.8" > "$ROOT_DIR/rootfs/etc/resolv.conf"
 
-# 5. Fixing proot binary inside rootfs
-mkdir -p ~/ubuntu-root/usr/local/bin
-cp -f ~/ubuntu-root/proot-aarch64 ~/ubuntu-root/usr/local/bin/proot
-chmod +x ~/ubuntu-root/usr/local/bin/proot
+# 3. ഏത് DOM Cloud യൂസറിലും ($HOME) പ്രവർത്തിക്കുന്ന root alias സെറ്റ് ചെയ്യുന്നു
+ALIAS_CMD="alias root='PROOT_TMP_DIR=\"\$HOME\" $PROOT_BIN -0 -r $ROOT_DIR/rootfs -b /dev -b /proc -b /sys -b $HOME_DIR:$HOME_DIR -w /root /bin/bash --login'"
+sed -i '/^alias root=/d' "$HOME_DIR/.bashrc"
+echo "$ALIAS_CMD" >> "$HOME_DIR/.bashrc"
 
-# 6. NoKVM സ്ക്രിപ്റ്റ് തയ്യാറാക്കുന്നു
+# 4. NoKVM സ്ക്രിപ്റ്റ് ഡൗൺലോഡ് ചെയ്ത് Albinnn07/Ubuntu GitHub Release ഇമേജ് URL അപ്ഡേറ്റ് ചെയ്യുന്നു
 echo "Preparing NoKVM script..."
-cd ~
-curl -fsSL https://raw.githubusercontent.com/hopingboyz/vms/main/nokvm.sh -o nokvm.sh
-# DNS and permissions fix
-chmod +x nokvm.sh
+curl -fsSL "https://raw.githubusercontent.com/hopingboyz/vms/main/nokvm.sh" -o "$HOME_DIR/nokvm.sh"
+cp -f "$HOME_DIR/nokvm.sh" "$HOME_DIR/nokvm.sh.bak"
+sed -i 's|https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img|https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu/jammy-server-cloudimg-arm64.img|g' "$HOME_DIR/nokvm.sh"
+sed -i 's|https://cloud-images.ubuntu.com|https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu|g' "$HOME_DIR/nokvm.sh"
+sed -i 's|jammy-server-cloudimg-amd64.img|jammy-server-cloudimg-arm64.img|g' "$HOME_DIR/nokvm.sh"
+chmod +x "$HOME_DIR/nokvm.sh"
 
 echo "--------------------------------------------------------"
 echo "Setup completed successfully!"
-echo "To enter the PRoot Ubuntu environment, simply type: root"
-echo "Then you can run your VM script using: ./nokvm.sh"
+echo "Run: source ~/.bashrc && root"
+echo "Inside root shell, run: bash $HOME_DIR/nokvm.sh"
 echo "--------------------------------------------------------"
