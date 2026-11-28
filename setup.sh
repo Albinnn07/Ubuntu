@@ -1,196 +1,198 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/bash
+set -e
+export LC_ALL=C LANG=C
 
-# Core VM Settings
-VM_NAME="${VM_NAME:-cloudgen-arm64}"
+HOME_DIR="$HOME"
+CFG_FILE="$HOME_DIR/cloud-init/vm.conf"
+BASE_IMG="$HOME_DIR/jammy-server-cloudimg-arm64.img"
+SEED_ISO="$HOME_DIR/cloud-init/seed.iso"
+USER_DATA="$HOME_DIR/cloud-init/user-data"
+META_DATA="$HOME_DIR/cloud-init/meta-data"
+IMG_URL="https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu/jammy-server-cloudimg-arm64.img"
+
+mkdir -p "$HOME_DIR/cloud-init" "$HOME_DIR/vms"
+
+VPS_NAME="CloudGen"
+VM_HOSTNAME="CloudGen"
+VM_USER="root"
+VM_PASS="root"
+VM_RAM="8192"
 VM_CPU="4"
-VM_RAM="8G"
-VM_DISK_SIZE="${VM_DISK_SIZE:-20G}"
-SSH_HOST_PORT="${SSH_HOST_PORT:-2222}"
+VM_DISK="150G"
 
-# Fast mirror & DNS settings for ARM64 Ubuntu ports
-FAST_MIRROR="${FAST_MIRROR:-http://mirror.in.th/ubuntu-ports/}"
-FALLBACK_MIRROR="${FALLBACK_MIRROR:-http://ports.ubuntu.com/ubuntu-ports/}"
-DNS_PRIMARY="${DNS_PRIMARY:-1.1.1.1}"
-DNS_SECONDARY="${DNS_SECONDARY:-8.8.8.8}"
+if [ -f "$CFG_FILE" ]; then
+    source "$CFG_FILE"
+fi
 
-IMG_URL="https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img"
-WORK_DIR="$HOME/${VM_NAME}-vm"
-BASE_IMG="$WORK_DIR/jammy-server-cloudimg-arm64.img"
-DISK_IMG="$WORK_DIR/${VM_NAME}.qcow2"
-SEED_ISO="$WORK_DIR/seed.iso"
-USER_DATA="$WORK_DIR/user-data"
-META_DATA="$WORK_DIR/meta-data"
-PID_FILE="$WORK_DIR/qemu.pid"
-LOG_FILE="$WORK_DIR/qemu.log"
+[ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
+[ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
 
-mkdir -p "$WORK_DIR"
-cd "$WORK_DIR"
-
-install_host_deps() {
-  local pkgs=()
-  command -v qemu-system-aarch64 >/dev/null 2>&1 || pkgs+=(qemu-system-aarch64 qemu-efi-aarch64)
-  command -v qemu-img >/dev/null 2>&1 || pkgs+=(qemu-utils)
-  command -v cloud-localds >/dev/null 2>&1 || pkgs+=(cloud-image-utils)
-  command -v curl >/dev/null 2>&1 || pkgs+=(curl)
-
-  if [ "${#pkgs[@]}" -gt 0 ]; then
-    echo "[*] Installing required host packages: ${pkgs[*]}"
-    sudo apt-get update -y
-    DEBIAN_FRONTEND=noninteractive sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
-  fi
+save_config() {
+    [ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
+    [ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
+    cat << CONF > "$CFG_FILE"
+VPS_NAME="$VPS_NAME"
+VM_HOSTNAME="$VM_HOSTNAME"
+VM_USER="$VM_USER"
+VM_PASS="$VM_PASS"
+VM_RAM="$VM_RAM"
+VM_CPU="$VM_CPU"
+VM_DISK="$VM_DISK"
+CONF
 }
 
-prepare_disk() {
-  if [ ! -f "$BASE_IMG" ]; then
-    echo "[*] Downloading Ubuntu 22.04 ARM64 cloud image..."
-    curl -L --fail -C - -o "$BASE_IMG" "$IMG_URL"
-  fi
+configure_menu() {
+    while true; do
+        [ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
+        [ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
+        echo ""
+        echo "================ ARM64 VPS CONFIGURATION MENU ================"
+        echo "1) VPS Name     : $VPS_NAME"
+        echo "2) Hostname     : $VM_HOSTNAME"
+        echo "3) Username     : $VM_USER"
+        echo "4) Password     : $VM_PASS"
+        echo "5) RAM (MB)     : ${VM_RAM}M (min 8192M / 8GB)"
+        echo "6) CPU Cores    : $VM_CPU (max 8 for mach-virt)"
+        echo "7) Disk Size    : $VM_DISK"
+        echo "8) Save & Boot VM Now"
+        echo "9) Exit"
+        echo "=============================================================="
+        read -rp "Select an option [1-9]: " opt
 
-  if [ ! -f "$DISK_IMG" ]; then
-    echo "[*] Creating ${VM_DISK_SIZE} QCOW2 disk..."
-    qemu-img create -f qcow2 -F qcow2 -b "$BASE_IMG" "$DISK_IMG" "$VM_DISK_SIZE"
-  fi
+        case "$opt" in
+            1) read -rp "Enter VPS Name [$VPS_NAME]: " v; [ -n "$v" ] && VPS_NAME="$v" ;;
+            2) read -rp "Enter Hostname [$VM_HOSTNAME]: " v; [ -n "$v" ] && VM_HOSTNAME="$v" ;;
+            3) read -rp "Enter Username [$VM_USER]: " v; [ -n "$v" ] && VM_USER="$v" ;;
+            4) read -rp "Enter Password [$VM_PASS]: " v; [ -n "$v" ] && VM_PASS="$v" ;;
+            5)
+                read -rp "Enter RAM in MB (min 8192, e.g. 8192, 15000) [$VM_RAM]: " v
+                v="${v%M}"
+                if [ -n "$v" ]; then
+                    if [ "$v" -lt 8192 ] 2>/dev/null; then
+                        echo "Minimum RAM is 8192M (8GB). Setting RAM to 8192M."
+                        VM_RAM=8192
+                    else
+                        VM_RAM="$v"
+                    fi
+                fi
+                ;;
+            6)
+                read -rp "Enter CPU Cores (1-8) [$VM_CPU]: " v
+                if [ -n "$v" ]; then
+                    if [ "$v" -gt 8 ] 2>/dev/null; then
+                        echo "mach-virt supports max 8 CPUs. Setting CPU Cores to 8."
+                        VM_CPU=8
+                    else
+                        VM_CPU="$v"
+                    fi
+                fi
+                ;;
+            7) read -rp "Enter Disk Size (e.g. 10G, 150G) [$VM_DISK]: " v; [ -n "$v" ] && VM_DISK="$v" ;;
+            8) save_config; break ;;
+            9) exit 0 ;;
+            *) echo "Invalid option." ;;
+        esac
+    done
 }
 
-prepare_cloud_init() {
-  cat >"$META_DATA" <<EOF
-instance-id: ${VM_NAME}-01
-local-hostname: ${VM_NAME}
-EOF
+configure_menu
 
-  cat >"$USER_DATA" <<EOF
+if [ ! -s "$BASE_IMG" ]; then
+    echo "Error: Image not found at $BASE_IMG."
+    echo "Exit root shell and run on host:"
+    echo "  curl -fL \"$IMG_URL\" -o \"\$HOME/jammy-server-cloudimg-arm64.img\""
+    exit 1
+fi
+
+if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+    echo "Installing qemu-system-aarch64, qemu-img, and UEFI firmware..."
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated curl genisoimage qemu-system-aarch64 qemu-efi-aarch64 qemu-utils cloud-image-utils || true
+fi
+
+VM_DISK_FILE="$HOME_DIR/vms/${VPS_NAME}.qcow2"
+if [ ! -f "$VM_DISK_FILE" ]; then
+    echo "Creating VM disk ($VM_DISK) at $VM_DISK_FILE..."
+    if command -v qemu-img >/dev/null 2>&1; then
+        qemu-img convert -f qcow2 -O qcow2 "$BASE_IMG" "$VM_DISK_FILE"
+        qemu-img resize "$VM_DISK_FILE" "$VM_DISK" >/dev/null 2>&1 || true
+    else
+        cp -f "$BASE_IMG" "$VM_DISK_FILE"
+    fi
+fi
+
+cat << META > "$META_DATA"
+instance-id: ${VPS_NAME}-$(date +%s)
+local-hostname: ${VM_HOSTNAME}
+META
+
+cat << USERDATA > "$USER_DATA"
 #cloud-config
-hostname: ${VM_NAME}
+hostname: ${VM_HOSTNAME}
+fqdn: ${VM_HOSTNAME}.local
 manage_etc_hosts: true
-ssh_pwauth: true
 users:
-  - name: ubuntu
+  - name: ${VM_USER}
     sudo: ALL=(ALL) NOPASSWD:ALL
+    groups: users, admin, sudo
     shell: /bin/bash
     lock_passwd: false
-    plain_text_passwd: ubuntu
-write_files:
-  - path: /etc/resolv.conf
-    permissions: '0644'
-    content: |
-      nameserver ${DNS_PRIMARY}
-      nameserver ${DNS_SECONDARY}
-  - path: /usr/local/bin/fast-mirror.sh
-    permissions: '0755'
-    content: |
-      #!/usr/bin/env bash
-      set -e
-      cat >/etc/resolv.conf <<DNS
-      nameserver ${DNS_PRIMARY}
-      nameserver ${DNS_SECONDARY}
-      DNS
-      if [ -f /etc/apt/sources.list ]; then
-        cp -n /etc/apt/sources.list /etc/apt/sources.list.bak || true
-        sed -i "s|http://ports.ubuntu.com/ubuntu-ports/|${FAST_MIRROR}|g; s|http://ports.ubuntu-ports.com/ubuntu-ports/|${FAST_MIRROR}|g" /etc/apt/sources.list
-      fi
-      apt-get update -y || {
-        echo "[!] Fast mirror failed, switching to fallback mirror..."
-        sed -i "s|${FAST_MIRROR}|${FALLBACK_MIRROR}|g" /etc/apt/sources.list
-        apt-get update -y
-      }
+    plain_text_passwd: '${VM_PASS}'
+  - name: root
+    lock_passwd: false
+    plain_text_passwd: '${VM_PASS}'
+ssh_pwauth: true
+chpasswd:
+  list: |
+    ${VM_USER}:${VM_PASS}
+    root:${VM_PASS}
+  expire: false
 runcmd:
-  - /usr/local/bin/fast-mirror.sh
-EOF
+  - sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+  - systemctl enable --now serial-getty@ttyAMA0.service || systemctl restart serial-getty@ttyAMA0.service || true
+  - systemctl restart ssh || service ssh restart || true
+USERDATA
 
-  cloud-localds "$SEED_ISO" "$USER_DATA" "$META_DATA"
-}
+rm -f "$SEED_ISO"
+if command -v cloud-localds >/dev/null 2>&1; then
+    cloud-localds "$SEED_ISO" "$USER_DATA" "$META_DATA" || true
+elif command -v genisoimage >/dev/null 2>&1; then
+    genisoimage -output "$SEED_ISO" -volid cidata -joliet -rock "$USER_DATA" "$META_DATA" || true
+fi
 
-find_efi_vars() {
-  local vars_src="/usr/share/AAVMF/AAVMF_VARS.fd"
-  local vars_dst="$WORK_DIR/AAVMF_VARS.fd"
-  if [ -f "$vars_src" ] && [ ! -f "$vars_dst" ]; then
-    cp "$vars_src" "$vars_dst"
-  fi
-  if [ -f "/usr/share/AAVMF/AAVMF_CODE.fd" ] && [ -f "$vars_dst" ]; then
-    echo "-drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd -drive if=pflash,format=raw,file=$vars_dst"
-  fi
-}
+EFI_FD="/usr/share/AAVMF/AAVMF_CODE.fd"
+[ ! -f "$EFI_FD" ] && EFI_FD="$(find /usr/share -name "*AAVMF*CODE*.fd" -o -name "*QEMU_EFI*.fd" 2>/dev/null | head -n 1)"
+if [ -z "$EFI_FD" ]; then
+    echo "Error: ARM64 UEFI firmware not found."
+    exit 1
+fi
 
-start_vm_bg() {
-  if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "[!] VM already running with PID $(cat "$PID_FILE")."
-    return 0
-  fi
+DRIVE_ARGS="-drive file=$VM_DISK_FILE,if=virtio,format=qcow2,cache=unsafe"
+[ -f "$SEED_ISO" ] && DRIVE_ARGS="$DRIVE_ARGS -drive file=$SEED_ISO,if=virtio,format=raw,readonly=on"
 
-  local efi_args
-  efi_args="$(find_efi_vars)"
+while true; do
+    echo "========================================================"
+    echo "Booting VPS: $VPS_NAME ($VM_HOSTNAME)"
+    echo "CPU: $VM_CPU | RAM: ${VM_RAM}M | Disk: $VM_DISK"
+    echo "Login: $VM_USER / $VM_PASS  (or root / $VM_PASS)"
+    echo "Exit QEMU completely: Ctrl+A then X"
+    echo "========================================================"
 
-  echo "[*] Starting ${VM_NAME} in background (CPU=${VM_CPU}, RAM=${VM_RAM}, TCG, SSH port ${SSH_HOST_PORT} -> 22)..."
-  nohup qemu-system-aarch64 \
-    -machine virt,accel=tcg \
-    -cpu cortex-a72 \
-    -smp "${VM_CPU}" \
-    -m "${VM_RAM}" \
-    $efi_args \
-    -drive file="$DISK_IMG",format=qcow2,if=none,id=hd0 \
-    -device virtio-blk-pci,drive=hd0 \
-    -cdrom "$SEED_ISO" \
-    -netdev user,id=net0,hostfwd=tcp::"${SSH_HOST_PORT}"-:22 \
-    -device virtio-net-pci,netdev=net0 \
-    -nographic \
-    >"$LOG_FILE" 2>&1 < /dev/null &
+    set +e
+    qemu-system-aarch64 \
+        -M virt,highmem=on \
+        -cpu max \
+        -smp "$VM_CPU" \
+        -m "${VM_RAM}M" \
+        -bios "$EFI_FD" \
+        $DRIVE_ARGS \
+        -netdev user,id=net0,hostfwd=tcp::2222-:22 \
+        -device virtio-net-pci,netdev=net0 \
+        -nographic
+    RC=$?
+    set -e
 
-  echo $! >"$PID_FILE"
-  echo "[+] VM started in background. PID: $(cat "$PID_FILE")"
-  echo "[+] Console log: $LOG_FILE"
-}
-
-stop_vm() {
-  if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    kill "$(cat "$PID_FILE")"
-    rm -f "$PID_FILE"
-    echo "[+] VM stopped."
-  else
-    echo "[!] No running VM PID found."
-  fi
-}
-
-status_vm() {
-  ps aux | grep "[q]emu-system-aarch64" || echo "[!] No QEMU process running."
-  echo "--- RAM & CPU on host ---"
-  free -h
-  nproc
-}
-
-menu() {
-  install_host_deps
-  prepare_disk
-  prepare_cloud_init
-
-  while true; do
     echo ""
-    echo "=== ${VM_NAME} Manager (4 vCPU | 8G RAM | TCG) ==="
-    echo "1) Start VM in background"
-    echo "2) Stop VM"
-    echo "3) Check status & processes"
-    echo "4) Tail QEMU console log"
-    echo "5) Exit"
-    read -rp "Choose [1-5]: " choice
-    case "$choice" in
-      1) start_vm_bg ;;
-      2) stop_vm ;;
-      3) status_vm ;;
-      4) tail -n 40 "$LOG_FILE" ;;
-      5) exit 0 ;;
-      *) echo "Invalid option." ;;
-    esac
-  done
-}
-
-case "${1:-menu}" in
-  start)
-    install_host_deps
-    prepare_disk
-    prepare_cloud_init
-    start_vm_bg
-    ;;
-  stop) stop_vm ;;
-  status) status_vm ;;
-  *) menu ;;
-esac
+    echo "VM exited/rebooted (code $RC). Rebooting into login prompt in 2 seconds... (Ctrl+C to stop)"
+    sleep 2
+done
