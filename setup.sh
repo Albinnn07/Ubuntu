@@ -11,12 +11,10 @@ RELEASE_BASE="https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu"
 mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/rootfs"
 cd "$ROOT_DIR"
 
-# 1. aarch64 PRoot ബൈനറി എടുക്കുന്നു
+# 1. PRoot aarch64 ബൈനറി ഡൗൺലോഡ് ചെയ്ത് സജ്ജമാക്കുന്നു
 if [ ! -x "$PROOT_BIN" ]; then
     echo "Downloading PRoot aarch64..."
-    curl -fL "$RELEASE_BASE/proot-aarch64" -o "$ROOT_DIR/proot-aarch64" || \
-    curl -fL "https://raw.githubusercontent.com/dxdiag32/proot-static/main/proot-aarch64" -o "$ROOT_DIR/proot-aarch64" || \
-    curl -fL "https://github.com/termux/proot-bin/raw/master/proot-aarch64" -o "$ROOT_DIR/proot-aarch64"
+    curl -fL "$RELEASE_BASE/proot-aarch64" -o "$ROOT_DIR/proot-aarch64"
     chmod +x "$ROOT_DIR/proot-aarch64"
     cp -f "$ROOT_DIR/proot-aarch64" "$PROOT_BIN"
     chmod +x "$PROOT_BIN"
