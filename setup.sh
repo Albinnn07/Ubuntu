@@ -2,6 +2,59 @@
 set -e
 export LC_ALL=C LANG=C
 
+echo "Starting deployment of PRoot Ubuntu and VM setup..."
+
+HOME_DIR="$HOME"
+ROOT_DIR="$HOME_DIR/ubuntu-root"
+PROOT_BIN="$ROOT_DIR/usr/local/bin/proot"
+RELEASE_BASE="https://github.com/Albinnn07/Ubuntu/releases/download/ubuntu"
+IMG_URL="$RELEASE_BASE/jammy-server-cloudimg-arm64.img"
+IMG_PATH="$HOME_DIR/jammy-server-cloudimg-arm64.img"
+
+mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/rootfs" "$HOME_DIR/cloud-init" "$HOME_DIR/vms"
+cd "$ROOT_DIR"
+
+if [ ! -s "$IMG_PATH" ]; then
+    echo "Downloading Ubuntu 22.04 ARM64 Cloud Image to $IMG_PATH..."
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 2 "$IMG_URL" -o "$IMG_PATH" || true
+    elif command -v wget >/dev/null 2>&1; then
+        wget -t 2 -O "$IMG_PATH" "$IMG_URL" || true
+    fi
+fi
+
+if [ ! -x "$PROOT_BIN" ]; then
+    echo "Downloading PRoot aarch64..."
+    curl -fL "$RELEASE_BASE/proot-aarch64" -o "$ROOT_DIR/proot-aarch64"
+    chmod +x "$ROOT_DIR/proot-aarch64"
+    cp -f "$ROOT_DIR/proot-aarch64" "$PROOT_BIN"
+    chmod +x "$PROOT_BIN"
+fi
+
+if [ ! -x "$ROOT_DIR/rootfs/bin/bash" ]; then
+    echo "Downloading Ubuntu 22.04 ARM64 RootFS..."
+    curl -fL "$RELEASE_BASE/ubuntu-base-22.04-base-arm64.tar.gz" -o "$ROOT_DIR/rootfs.tar.gz"
+    tar -xzf "$ROOT_DIR/rootfs.tar.gz" -C "$ROOT_DIR/rootfs"
+fi
+
+mkdir -p "$ROOT_DIR/rootfs/etc/apt/apt.conf.d"
+echo "nameserver 8.8.8.8" > "$ROOT_DIR/rootfs/etc/resolv.conf"
+chmod -R a+r "$ROOT_DIR/rootfs/etc/apt/trusted.gpg.d/" 2>/dev/null || true
+cat << 'EOF' > "$ROOT_DIR/rootfs/etc/apt/apt.conf.d/99unauthenticated"
+APT::Get::AllowUnauthenticated "true";
+Acquire::AllowInsecureRepositories "true";
+Acquire::AllowDowngradeToInsecureRepositories "true";
+EOF
+
+ALIAS_CMD="alias root='export LC_ALL=C LANG=C; PROOT_TMP_DIR=\"\$HOME\" $PROOT_BIN -0 -r $ROOT_DIR/rootfs -b /dev -b /proc -b /sys -b $HOME_DIR:$HOME_DIR -w /root /bin/bash --login'"
+sed -i '/^alias root=/d' "$HOME_DIR/.bashrc"
+echo "$ALIAS_CMD" >> "$HOME_DIR/.bashrc"
+
+cat << 'VPS_SCRIPT_EOF' > "$HOME_DIR/vps.sh"
+#!/bin/bash
+set -e
+export LC_ALL=C LANG=C
+
 HOME_DIR="$HOME"
 CFG_FILE="$HOME_DIR/cloud-init/vm.conf"
 BASE_IMG="$HOME_DIR/jammy-server-cloudimg-arm64.img"
@@ -16,21 +69,16 @@ VPS_NAME="CloudGen"
 VM_HOSTNAME="CloudGen"
 VM_USER="root"
 VM_PASS="root"
-VM_RAM="8192"
-VM_CPU="4"
+VM_RAM="15000"
+VM_CPU="10"
 VM_DISK="150G"
 
 if [ -f "$CFG_FILE" ]; then
     source "$CFG_FILE"
 fi
 
-[ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
-[ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
-
 save_config() {
-    [ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
-    [ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
-    cat << CONF > "$CFG_FILE"
+    cat << CONF_EOF > "$CFG_FILE"
 VPS_NAME="$VPS_NAME"
 VM_HOSTNAME="$VM_HOSTNAME"
 VM_USER="$VM_USER"
@@ -38,21 +86,19 @@ VM_PASS="$VM_PASS"
 VM_RAM="$VM_RAM"
 VM_CPU="$VM_CPU"
 VM_DISK="$VM_DISK"
-CONF
+CONF_EOF
 }
 
 configure_menu() {
     while true; do
-        [ "${VM_CPU:-8}" -gt 8 ] 2>/dev/null && VM_CPU=8
-        [ "${VM_RAM:-8192}" -lt 8192 ] 2>/dev/null && VM_RAM=8192
         echo ""
         echo "================ ARM64 VPS CONFIGURATION MENU ================"
         echo "1) VPS Name     : $VPS_NAME"
         echo "2) Hostname     : $VM_HOSTNAME"
         echo "3) Username     : $VM_USER"
         echo "4) Password     : $VM_PASS"
-        echo "5) RAM (MB)     : ${VM_RAM}M (min 8192M / 8GB)"
-        echo "6) CPU Cores    : $VM_CPU (max 8 for mach-virt)"
+        echo "5) RAM (MB)     : ${VM_RAM}M"
+        echo "6) CPU Cores    : $VM_CPU"
         echo "7) Disk Size    : $VM_DISK"
         echo "8) Save & Boot VM Now"
         echo "9) Exit"
@@ -64,29 +110,8 @@ configure_menu() {
             2) read -rp "Enter Hostname [$VM_HOSTNAME]: " v; [ -n "$v" ] && VM_HOSTNAME="$v" ;;
             3) read -rp "Enter Username [$VM_USER]: " v; [ -n "$v" ] && VM_USER="$v" ;;
             4) read -rp "Enter Password [$VM_PASS]: " v; [ -n "$v" ] && VM_PASS="$v" ;;
-            5)
-                read -rp "Enter RAM in MB (min 8192, e.g. 8192, 15000) [$VM_RAM]: " v
-                v="${v%M}"
-                if [ -n "$v" ]; then
-                    if [ "$v" -lt 8192 ] 2>/dev/null; then
-                        echo "Minimum RAM is 8192M (8GB). Setting RAM to 8192M."
-                        VM_RAM=8192
-                    else
-                        VM_RAM="$v"
-                    fi
-                fi
-                ;;
-            6)
-                read -rp "Enter CPU Cores (1-8) [$VM_CPU]: " v
-                if [ -n "$v" ]; then
-                    if [ "$v" -gt 8 ] 2>/dev/null; then
-                        echo "mach-virt supports max 8 CPUs. Setting CPU Cores to 8."
-                        VM_CPU=8
-                    else
-                        VM_CPU="$v"
-                    fi
-                fi
-                ;;
+            5) read -rp "Enter RAM in MB (e.g. 1024, 15000) [$VM_RAM]: " v; [ -n "$v" ] && VM_RAM="${v%M}" ;;
+            6) read -rp "Enter CPU Cores (e.g. 2, 10) [$VM_CPU]: " v; [ -n "$v" ] && VM_CPU="$v" ;;
             7) read -rp "Enter Disk Size (e.g. 10G, 150G) [$VM_DISK]: " v; [ -n "$v" ] && VM_DISK="$v" ;;
             8) save_config; break ;;
             9) exit 0 ;;
@@ -96,6 +121,15 @@ configure_menu() {
 }
 
 configure_menu
+
+if [ ! -s "$BASE_IMG" ]; then
+    echo "Downloading Ubuntu 22.04 ARM64 Cloud Image..."
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 2 "$IMG_URL" -o "$BASE_IMG" || true
+    elif command -v wget >/dev/null 2>&1; then
+        wget -t 2 -O "$BASE_IMG" "$IMG_URL" || true
+    fi
+fi
 
 if [ ! -s "$BASE_IMG" ]; then
     echo "Error: Image not found at $BASE_IMG."
@@ -121,12 +155,12 @@ if [ ! -f "$VM_DISK_FILE" ]; then
     fi
 fi
 
-cat << META > "$META_DATA"
+cat << META_EOF > "$META_DATA"
 instance-id: ${VPS_NAME}-$(date +%s)
 local-hostname: ${VM_HOSTNAME}
-META
+META_EOF
 
-cat << USERDATA > "$USER_DATA"
+cat << USER_EOF > "$USER_DATA"
 #cloud-config
 hostname: ${VM_HOSTNAME}
 fqdn: ${VM_HOSTNAME}.local
@@ -149,9 +183,8 @@ chpasswd:
   expire: false
 runcmd:
   - sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-  - systemctl enable --now serial-getty@ttyAMA0.service || systemctl restart serial-getty@ttyAMA0.service || true
   - systemctl restart ssh || service ssh restart || true
-USERDATA
+USER_EOF
 
 rm -f "$SEED_ISO"
 if command -v cloud-localds >/dev/null 2>&1; then
@@ -180,7 +213,7 @@ while true; do
 
     set +e
     qemu-system-aarch64 \
-        -M virt,highmem=on \
+        -M virt \
         -cpu max \
         -smp "$VM_CPU" \
         -m "${VM_RAM}M" \
@@ -196,3 +229,9 @@ while true; do
     echo "VM exited/rebooted (code $RC). Rebooting into login prompt in 2 seconds... (Ctrl+C to stop)"
     sleep 2
 done
+VPS_SCRIPT_EOF
+
+chmod +x "$HOME_DIR/vps.sh"
+echo "--------------------------------------------------------"
+echo "Setup completed! Run: source ~/.bashrc && root && bash \$HOME/vps.sh"
+echo "--------------------------------------------------------"
